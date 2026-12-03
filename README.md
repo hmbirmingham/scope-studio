@@ -81,3 +81,7 @@ Postgres with pgvector; see `dev-notes/plans/` for where it is going.
 This was Scope Studio, a product with tiers and billing. That is over — see
 `dev-notes/plans/2026-10-29-pivot-personal-agent-cli.md`. The pre-pivot tree is tagged
 `archive/product-v1`.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
