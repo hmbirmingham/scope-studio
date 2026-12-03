@@ -1,8 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { runCommand } from '../src/runners/shell.js';
 import { Refused } from '../src/core/consent.js';
 import { proposalBudget } from '../src/core/consent.js';
+
+const execFileAsync = promisify(execFile);
 
 // The suite runs with stdin not a terminal, which is the point: anything that
 // needs asking must refuse here rather than proceed. That is the property the
@@ -58,6 +65,20 @@ test('a refused command does not spend the proposal budget twice', async () => {
 });
 
 test('cwd is pinned to the workspace, not inherited', async () => {
-  const r = await runCommand({ command: 'git', args: ['rev-parse', '--show-toplevel'], readOnly: true }, ctx);
-  assert.equal(r.stdout.trim(), process.cwd().replace(/\/$/, ''));
+  // The workspace has to be somewhere the process is NOT, or the assertion
+  // passes whether the runner pins cwd or inherits it. A throwaway repo gives
+  // `rev-parse` a different answer to report, and realpath because macOS hands
+  // out /var while git resolves /private/var.
+  const tmp = await realpath(await mkdtemp(join(tmpdir(), 'scope-shell-')));
+  await execFileAsync('git', ['init', '--quiet'], { cwd: tmp });
+
+  const r = await runCommand(
+    { command: 'git', args: ['rev-parse', '--show-toplevel'], readOnly: true },
+    { ...ctx, workspace: tmp }
+  );
+
+  assert.equal(r.stdout.trim(), tmp);
+  assert.notEqual(r.stdout.trim(), await realpath(process.cwd()), 'the command inherited the process cwd');
+
+  await rm(tmp, { recursive: true, force: true });
 });
