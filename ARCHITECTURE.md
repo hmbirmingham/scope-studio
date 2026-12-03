@@ -28,12 +28,15 @@ for task inference (3.2), the per-source lexical weighting (3.2), the
 PostgreSQL memory limits (6.2, which are server configuration and not in this
 repo), and the materialized graph views (6.3).
 
-**Not measured:** every performance and efficiency figure in this document.
-No benchmark has been run. The 70% token reduction, the 300 ms retrieval
-budget, the latency effects of the embedding cache, the static prefix and the
-memory limits, and the statements about how 7B models respond to context are
-design targets or expectations taken from prior work. None of them is a
-result from this system. Each one is marked **unmeasured** where it appears.
+**What is measured and what is not.** The 20-query benchmark of section 8 was
+built and run on this branch, on 871 chunks across 9 repositories. Hit rate,
+candidate hit rate, MRR, task inference, tokens injected and warm retrieval
+latency are results from this system, dated where they appear. Everything
+else in this document is a design target or an expectation taken from prior
+work: the 70% token reduction, the 300 ms budget, the latency effects of the
+embedding cache, the static prefix and the memory limits, and the statements
+about how 7B models respond to context. Each of those is marked
+**unmeasured** where it appears.
 
 ---
 
@@ -48,8 +51,9 @@ retrieval parts exist. The injection and routing parts do not.
 **The design target (unmeasured):** use 70% or more fewer tokens to answer the
 same engineering query than pasting the full context by hand, with no drop in
 answer correctness. This is the hypothesis the benchmark in section 8 was
-designed to test. That benchmark has not been run, so this is a target and
-not a claim.
+designed to test. The benchmark measured retrieval quality and the tokens it
+injects, but not the same query answered by pasting the full context by hand,
+so the 70% itself is still a target and not a claim.
 
 ---
 
