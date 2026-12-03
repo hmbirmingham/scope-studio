@@ -8,6 +8,6 @@
     "test": "node --test \"test/**/*.test.js\""
   },
   "author": "Hynes Birmingham",
-  "license": "ISC",
+  "license": "MIT",
   "dependencies": {}
 }
