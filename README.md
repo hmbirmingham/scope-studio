@@ -37,7 +37,7 @@ for anything that leaves the machine. Everything else is local or queued.
 ```
 cli/        the scope CLI — zero dependencies
 server/     local engine: graph retrieval, routing, GitHub ingest (being ported into cli/)
-dev-notes/  plans and session handoffs
+docs/legal/ privacy policy and terms, left over from the product
 ```
 
 ## Setup
@@ -74,13 +74,13 @@ How do people evaluate RAG retrieval quality?
 ```
 
 The local engine in `server/` needs `.env` filled from `.env.example` and a local
-Postgres with pgvector; see `dev-notes/plans/` for where it is going.
+Postgres with pgvector.
 
 ## History
 
-This was Scope Studio, a product with tiers and billing. That is over — see
-`dev-notes/plans/2026-10-29-pivot-personal-agent-cli.md`. The pre-pivot tree is tagged
-`archive/product-v1`.
+This was Scope Studio, a product with tiers and billing. I stopped building that on
+2026-10-29. The plan I wrote for the pivot and the tag holding the pre-pivot tree are
+on my own machine and not in this repository, so this README does not point at them.
 
 ## License
 
