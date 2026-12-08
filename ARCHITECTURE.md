@@ -1,5 +1,5 @@
 # Scope Studio: Architecture Decision Record
-**Version:** 0.2 (v1 retrieval implemented; §4 taskType and recency anchor corrected, §5 tier loop resolved)
+**Version:** 0.3 (benchmark built and run on the live corpus; §4 gains the definition term and loses nothing else; §8 records what the 20 queries measured; §9 items 1 and 3 settled)
 **Author:** Hynes Birmingham, Fourier Studios
 **Last updated:** September 2026
 **Status:** Canonical. Update only when a fundamental decision changes.
@@ -28,12 +28,15 @@ for task inference (3.2), the per-source lexical weighting (3.2), the
 PostgreSQL memory limits (6.2, which are server configuration and not in this
 repo), and the materialized graph views (6.3).
 
-**Not measured:** every performance and efficiency figure in this document.
-No benchmark has been run. The 70% token reduction, the 300 ms retrieval
-budget, the latency effects of the embedding cache, the static prefix and the
-memory limits, and the statements about how 7B models respond to context are
-design targets or expectations taken from prior work. None of them is a
-result from this system. Each one is marked **unmeasured** where it appears.
+**What is measured and what is not.** The 20-query benchmark of section 8 was
+built and run on this branch, on 871 chunks across 9 repositories. Hit rate,
+candidate hit rate, MRR, task inference, tokens injected and warm retrieval
+latency are results from this system, dated where they appear. Everything
+else in this document is a design target or an expectation taken from prior
+work: the 70% token reduction, the 300 ms budget, the latency effects of the
+embedding cache, the static prefix and the memory limits, and the statements
+about how 7B models respond to context. Each of those is marked
+**unmeasured** where it appears.
 
 ---
 
@@ -48,8 +51,9 @@ retrieval parts exist. The injection and routing parts do not.
 **The design target (unmeasured):** use 70% or more fewer tokens to answer the
 same engineering query than pasting the full context by hand, with no drop in
 answer correctness. This is the hypothesis the benchmark in section 8 was
-designed to test. That benchmark has not been run, so this is a target and
-not a claim.
+designed to test. The benchmark measured retrieval quality and the tokens it
+injects, but not the same query answered by pasting the full context by hand,
+so the 70% itself is still a target and not a claim.
 
 ---
 
@@ -200,7 +204,8 @@ score(node) = rrf(node)
             × (1 + recency(node)
                  + project(node)
                  + taskType(node)
-                 + sourceType(node))
+                 + sourceType(node)
+                 + definition(node))
             × supersedeDemotion(node)
 
 where:
@@ -215,11 +220,13 @@ project(node) = 0.3 if node.project == active_project else 0
 
 taskType(node) = 0.3 × confidence × [node.type ∈ TASK_NODE_TYPES[inferred_task]]
   confidence = cosine_similarity(query_embedding, centroid[inferred_task])
-  inferred_task ∈ {firmware, hardware, data_pipeline, research, cross_project}
+  inferred_task ∈ {codebase, firmware, hardware, data_pipeline, research, cross_project}
   centroid[task] = mean embedding of labeled examples for that task
-  TASK_NODE_TYPES: firmware → {file, datasheet}; hardware → {datasheet, spec};
-                   data_pipeline → {file, repo}; research → {paper, decision, spec};
-                   cross_project → {repo}
+  TASK_NODE_TYPES: codebase → {file, repo}; firmware → {file, datasheet};
+                   hardware → {datasheet, spec}; data_pipeline → {file, repo};
+                   research → {paper, decision, spec}; cross_project → {repo}
+  (v0.2 had no task for the benchmark's own "codebase lookup" category; a
+   migration-runner question inferred `research` on live data.)
   (v0.1 wrote this term without a node factor; it multiplied every candidate
    equally and re-ranked nothing.)
 
@@ -229,17 +236,47 @@ sourceType(node) = 0.2 if source ∈ {kicad} AND inferred_task == hardware
 
 supersedeDemotion(node) = 0.1 if any node supersedes this node
                         = 1.0 otherwise
+
+definition(node) = 2.0 if inferred_task ∈ {codebase, firmware, data_pipeline}
+                       AND the chunk defines an identifier whose every part
+                       the query supplied (def/class/function/const/…, or a
+                       C-style `type name(...) {`; identifiers split on `_`
+                       and camelCase the way the lexical index splits them)
+                 = 0 otherwise
 ```
 
-**Default parameters to tune first against the 20-query benchmark:**
-1. `λ` values per node type (recency decay rates), highest expected impact
-2. `project` boost magnitude (0.3 is a guess, may need to be 0.15-0.5)
-3. Relevance floor threshold (0.55 is a guess on real nomic similarity distributions)
+**The definition term (v0.3), and why it is large.** The benchmark's own
+first query, "what does `quantify_colonies` return", missed on both tiers:
+the chunk holding `def quantify_colonies` had the second-highest cosine
+similarity of any node but was named once, while a test file names the
+function ten times. `ts_rank_cd` is frequency-weighted, so the definition
+fell outside the lexical top 20, and RRF then scored it identically to a
+lexical-only chunk with no dense signal at all. A boost of 1.0 did not
+clear that gap; 2.0 did, and 1.5–3.0 all give the same result, so the
+value is not delicate. It is gated to code-shaped tasks because a research
+or decision question is rarely answered by the code that defines its terms:
+ungated, it displaced a failure-analysis summary with the function that
+computes the analysis.
 
-**Parameters to tune second:**
-4. `taskType` boost magnitude
-5. `sourceType` boost magnitude
-6. `supersedeDemotion` multiplier (0.1 vs 0.0 vs 0.25)
+**Tried and rejected (v0.3): a file-kind boost.** Preferring code chunks for
+code questions and README chunks for research questions, from the path
+extension, cut the local hit rate from 75% to 55%. Task inference is right
+three times in four, and when it guesses `research` for a question the code
+answers, preferring prose buries the answer. Nothing that multiplies a
+75%-accurate signal across every candidate survives contact with this corpus.
+
+**What the benchmark said about the "tune first" list.** On the live corpus,
+none of the following moved hit rate, recall or MRR at all: the relevance
+floor from 0.50 to 0.75, `rrf_k` from 10 to 100, `max_nodes` from 3 to 12,
+and every rung of the ablation ladder (recency, task inference, supersede
+demotion). The reasons are structural, not tuning: every node was ingested
+on the same day (recency is flat), there are no decision nodes (demotion
+has nothing to act on), and the task-type boost applies to `file`, which
+is every chunk. These become live signals only once the corpus carries
+decisions, confirmations, and age. The one parameter that moved anything
+was the local token budget: 800 → 1,500 tokens raised hit rate from 55% to
+70%; beyond 1,500 nothing changed because `max_nodes` and ~750-token chunks
+cap the pack at two or three chunks either way.
 
 ---
 
@@ -311,6 +348,149 @@ for previous tokens. If the beginning of the prompt is identical across
 iterative queries, the engine should skip recomputing those tokens and reduce
 time to first token. No prompt is built on `main`, so this is not implemented
 and its effect is **unmeasured**.
+
+**Routing order (implemented).** The router decides from the nodes actually
+selected, in this order: (1) any `privacy = 'local'` node forces the local
+tier, above even the user's own per-query tier choice, and if the local model
+cannot serve, the request is refused rather than rerouted; (2) an explicit
+per-query tier choice (`user_override`); (3) no local model, meaning Ollama is
+down or the chat model is not pulled, routes cloud (`no_ollama`); (4) otherwise
+local (`context_size`: the provisional local pack fits the local budget by
+construction). Complexity- and size-based upgrades to cloud wait for the cloud
+tier and the benchmark to calibrate them. With Ollama down, retrieval runs
+lexical-only (the query embedding also needs Ollama), so the router can still
+decide.
+
+**Static prefix, as implemented.** The static prefix is the system prompt,
+byte-identical on every request; nodes follow relevance-descending, question
+last. Ordering nodes for cache reuse instead would give up the
+lost-in-the-middle ordering to help only queries that happen to share leading
+nodes, while a re-ask with the same retrieval already gets a full prefix hit.
+Measured on a 16 GB M4: a fresh 1,600–2,000-token prompt takes 10–15 s at
+roughly 100–200 tokens/s of prefill, while an already-cached prompt reaches the
+first token in 0.1–0.3 s. Prompt length, not model size, sets local TTFT.
+
+**Prefill while the question is still being typed.** Because the question comes
+last, everything above it is a reusable prefix. `POST /api/chat/prepare`
+retrieves for the draft and prefills that prompt in the background, answering in
+~50 ms with the nodes it would read so the UI can show the work in progress;
+the draft is not logged as a query. Pressing enter then costs only the
+question's own tokens: **TTFT 9.7 s → 0.12 s** on the live corpus. A reworded
+question reuses the prefilled block whenever that block still covers the nodes
+the new wording selects, so rephrasing does not discard the prefill; if the new
+wording needs evidence the block lacks, the context is rebuilt and the cold path
+applies.
+
+**Conversations keep their context block.** A follow-up appends to the existing
+prompt rather than rebuilding it, and nodes the earlier context lacked are
+appended as a further block, because rebuilding would discard the cached prefix
+— the expensive part — to save tokens that are cheap. A fresh block starts only
+when the prompt outgrows its budget.
+
+**The cloud tier runs on the user's own key.** It arrives per request in the
+`x-anthropic-api-key` header and is never stored — not in the session, not in
+the database, not in a log line; a test asserts that. A request without a key
+has no cloud tier, so the router refuses a cloud decision rather than answering
+somewhere else. Each answer records `cost_usd` from the model's own usage
+numbers (migration 014), priced per model, because a metered tier cannot
+recover the input/output split from a total afterwards. Model and effort
+default to `claude-opus-5` at medium effort and are the two cost levers for the
+Sprint 7 benchmark to tune against measured answer quality.
+
+**Unit economics of a cloud answer.** A measured answer on the live corpus is
+about 1,800 input tokens and 150 output tokens. At that shape:
+
+| | per answer | per answer, 4-turn conversation with the context cached |
+|---|---|---|
+| `claude-sonnet-5` | $0.0051 | $0.0029 |
+| `claude-haiku-4-5` | $0.0026 | $0.0015 |
+| `claude-opus-5` (not offered) | $0.0128 | $0.0072 |
+
+**No plan routes to Opus.** The metered tiers are sold in answers per month,
+not in model prestige: at Student's $2.25 of monthly capacity, Opus uncached
+buys 176 answers where Sonnet with caching buys about 776. `CLOUD_CHAT_MODEL`
+can only name a model the product offers, so Opus cannot be configured back in
+by accident. Caching is what makes a conversation cheap — the context block is
+byte-identical across turns by construction (§ Conversations keep their context
+block), so every turn after the first pays a tenth of its input price, and the
+1.25× write has paid for itself by the second turn.
+
+**Measured, 2026-09-27: the estimate above does not survive a user's choices.**
+A comparison question with Cloud selected read eight sources and wrote a
+thousand-word answer: **$0.0425**, eight times the $0.005 per-answer shape the
+metered plans were priced on. Source count and answer length followed from
+what the user chose, so a platform-paid allowance that the user steers leaves
+the platform absorbing costs it does not control.
+
+**Plans** (`billing/plans.js`, one edit changes pricing everywhere). Who decides
+that an answer goes to the cloud is the line between plans, and every cloud
+call's key is chosen in one place (`billing/credential.js`):
+
+| Plan | Price | Cloud budget / month | Cloud answers / month | Choose Cloud or web | Auto may use the cloud | Model |
+|---|---|---|---|---|---|---|
+| Free | $0 | — | — | no | no | — |
+| Key Pro | $5 | the user's own key | unlimited | yes | yes | Sonnet; Opus or Haiku by choice |
+| Student | $12 | $4.37, platform-paid | 200 | no | hard questions, or local down | Sonnet |
+| Engineer | $25 | $9.24, platform-paid | 340 | no | hard questions, or local down | Opus for hard, Sonnet otherwise |
+
+Local answers are unlimited on every plan.
+
+Budgets are derived, not set: price, less payment fees (Stripe Managed
+Payments as merchant of record, 3.5% on top of 2.9% + $0.30, which also covers
+sales tax, VAT and GST), times
+(1 − the 60% target margin). Answer limits come from measured cost at full
+quality — Sonnet ≈ $0.020 and Opus ≈ $0.055 per answer, 20% of Engineer's
+cloud answers hard — rounded down so a typical user reaches the count before
+the dollar budget (Student $4.00 of $4.37, a 63.4% margin; Engineer $9.18 of
+$9.24, 60.3%, or 60.1% if the 3.5% also applies to 10% sales tax). Both are enforced; whichever runs out first stops the cloud. 450 and
+900 were the targets; they fit only with half the cloud context, which cut the
+cloud hit rate from 95% to 80% (90% at 3,500 tokens), so the limits came down
+instead of the quality. Past half the week's budget every platform model
+steps down one level (Opus → Sonnet → Haiku). A question is *hard* by its
+wording (comparisons, causes, code changes, reviews), length, or being
+multi-part (`routing/difficulty.js`); a lookup stays local. A "needs more
+context" criterion was tried and removed: files split into many similar
+chunks always leave strong chunks out, so it sent 9 of 20 benchmark lookups
+to the cloud, one of them to Opus for $0.055.
+
+- **Choosing the cloud is Key Pro only, as a hard block.** Off Key Pro an
+  explicit Cloud or web request is refused before anything is retrieved, and
+  the user's key header is never read, so it can never be sent.
+- **Auto is the most efficient path.** It answers locally unless the question
+  is hard or the local model cannot answer at all.
+- **The allowance is enforced, not reported.** Before a platform-paid answer
+  the week's platform spend is checked; spent means no cloud.
+- Platform-paid answers need `PLATFORM_ANTHROPIC_API_KEY`; unset, Student and
+  Engineer answer locally only. There is never a default.
+- Every answer records **who paid** (`billed_to`): spend on a user's own key is
+  not margin, and a total that mixes the two cannot be separated afterwards.
+- **Billing** (`billing/stripe.js`, `routes/billing.js`): each account gets one
+  Stripe Customer before its first checkout, and every webhook is matched to
+  the account through that Customer (metadata is only a fallback for accounts
+  without one, per Stripe's guidance). Stripe Checkout with
+  `managed_payments[enabled]`; Stripe's signed webhook (`Stripe-Signature`)
+  sets `users.plan` from `customer.subscription.*` and `invoice.paid` /
+  `invoice.payment_failed` events. Active, trialing and
+  past-due keep the plan (a scheduled cancellation stays active until the
+  period ends); canceled, unpaid, paused and incomplete return to Free. Stripe
+  does not deliver events in order and events can share a timestamp, so each
+  event only prompts a fresh read of the subscription from the API, and that
+  current state is applied: order and duplicates stop mattering. The endpoint
+  must use the Snapshot payload. Plan changes and cancellation go
+  through Stripe's customer portal. (Lemon Squeezy was the first choice; its
+  signup now routes to Stripe, whose Managed Payments the same team builds.)
+
+Two caps bound the worst case rather than trusting the average: the context
+budget (4,000 tokens on the cloud tier) and `max_tokens` (2,048, against
+measured answers of 40–280). A single Sonnet query therefore cannot exceed
+about $0.03. `GET /api/usage` reports recorded spend per owner, with the
+monthly projection that a metered price has to clear.
+
+**The local model is a plain transformer on purpose.** A transformer's KV cache
+can be rewound to the point where a prompt diverges; the hybrid linear-attention
+layers in `qwen3.5:9b` can only append, so a reworded question over a cached
+context costs 2.95 s there against 0.12 s on `qwen3:8b`. The default is
+`qwen3:8b` for that reason, overridable with `OLLAMA_CHAT_MODEL`.
 
 ---
 
@@ -388,40 +568,83 @@ from Sprint 6 onward.
 
 ---
 
-## 8. Ablation Plan: 20-Query Benchmark
+## 8. The 20-Query Benchmark: as built and as measured
 
-**This is a plan. It has not been run and there are no results.** The metrics
-table and the per-feature switches it needs exist; the query set, the runner
-and the ground-truth labels do not.
+`npm run benchmark` in `server/` (`src/benchmark/`) runs the golden set in
+`server/benchmarks/queries.json` against the live corpus for the owner with the
+most nodes, through the side-effect-free half of retrieval (`gatherCandidates`
++ `packForTier`), so it never bumps `access_count` or logs metrics. Each query
+lists the nodes a correct answer needs — a project, optionally a path suffix,
+optionally a content pattern for the one chunk of a ten-chunk file that
+answers — and the judge scores the packed context against them.
 
-The benchmark covers 4 categories (5 queries each):
-- **Codebase lookup:** "what does `quantify_colonies` return?"
-- **Decision context:** "why did we choose watershed over contour detection?"
-- **Cross-project:** "which repos use Flask?"
-- **Research context:** "what anomaly threshold did we settle on?"
+**Categories (5 each), adapted to a corpus of files and repositories:**
+codebase lookup ("what does `quantify_colonies` return"), cross-project
+("which repositories use Flask" — any Flask chunk per project counts),
+decision context (answered by design notes, runbooks and failure-analysis
+summaries that exist as files), research context (thresholds, organism
+profiles, validation notebooks, peripheral setup).
 
-Each query runs against:
-A. Full-context baseline (no retrieval, paste everything)
-B. v0 retrieval (current pipeline)
-C. v1 with recency decay only (isolate recency fix)
-D. v1 with decay + task inference (isolate task boost)
-E. v1 with decay + task + supersede demotion (isolate demotion)
-F. v1 full (all components)
+**Metrics per configuration:** hit rate (a relevant node is in the pack),
+candidate hit rate (a relevant node cleared the floor at all — separating
+retrieval failures from ranking and budget failures), recall over
+expectations, MRR, task-inference accuracy, tokens injected, efficiency ratio,
+retrieval latency. The ablation ladder (B v0 → C recency → D task → E
+demotion → F full) and `--sweep param=v1,v2,…` layer on the same runner;
+`--save` writes a row per configuration to `benchmark_runs` with the commit.
 
-**Metrics per run:**
-- `answer_correct` (binary, ground truth hand-labeled)
-- `tokens_injected` vs `tokens_available` (efficiency ratio)
-- `retrieval_latency_ms`
-- `nDCG@5` (requires relevance judgments for top-5 retrieved nodes)
+**Measured, 2026-09-23, 871 chunks across 9 repositories:**
 
-**What this sample size can and cannot show:**
-At 20 queries, individual component ablations (C vs D vs E) can detect
-improvements of ~15% in answer_correct or ~20% in efficiency ratio as
-statistically meaningful. Smaller effects will be noise at this sample
-size. The benchmark is sufficient to validate that the system works and
-to tune the highest-impact parameters (λ, relevance floor). It is not
-sufficient to validate learning-to-rank approaches, which requires 200+
-labeled queries.
+| | local (5 nodes, 1,500 tokens) | cloud (10 nodes, 4,000 tokens) |
+|---|---|---|
+| hit rate, before v0.3 | 75% | 90% |
+| hit rate, with definition term | **80%** | **95%** |
+| candidate hit rate | 95% | 100% |
+| MRR | 0.72 | 0.74 |
+| task inference | 15/20 | 15/20 |
+| tokens injected (mean) | 1,439 | 3,872 |
+| retrieval latency (warm) | 5–9 ms | 5–6 ms |
+
+**What the remaining misses are.** Every local miss but one is a *budget*
+failure: the relevant chunk cleared the floor and ranked in the top five, but
+two or three ~750-token chunks fill 1,500 tokens first (a README of the same
+project, or a test file). The exception is a semantic gap ("how does
+focus-guard decide that the user is distracted" against a `detector.py` that
+never uses the word). Larger budgets do not help within `max_nodes = 5`;
+smaller chunks for the local tier, or a budget-aware pack that trades one
+large chunk for two small ones, are the next experiments.
+
+**Tried after v0.3 and rejected, 2026-09-24.** Both aimed at the remaining
+local misses; neither ships.
+
+- *Budget-aware packing.* Chunk sizes are uniform (median 738 tokens, three
+  quarters above 700), so there is no smaller chunk to trade for, and the
+  wanted chunk is the same size as those that beat it. A per-file cap (at
+  most one or two chunks of any file) left local hit rate at 80% and cut
+  cloud to 90% at one per file; budgets of 1,600 and 2,300 tokens either
+  lost a query or changed nothing.
+- *English stemming in the lexical index.* Stems alone rescued one local
+  miss ("dosing schedule" meets `dose`) but dropped the answer one rank in
+  five queries on both tiers (MRR 0.72 → 0.67 local, 0.74 → 0.67 cloud) and
+  lost one cloud expectation: "tests", "testing" and "tested" become one
+  term, and a runbook repeating it outranks the workflow file that answers.
+  Indexing exact words at weight A and stems at weight B was worse still
+  (cloud 95% → 90%). `ts_rank_cd` is frequency-weighted, and stemming raises
+  the frequency of exactly the common words that already crowd the pack.
+
+What the two results say together: the remaining local misses are not a
+packing or a lexical problem. The wanted chunk clears the floor and ranks
+fourth or fifth among chunks of near-identical similarity (0.66–0.73). The
+next lever that could reach them is a reranking pass over the top ten,
+which costs a model call per query and belongs in a latency budget decision,
+not a constant change.
+
+**What this sample size can and cannot show** is unchanged from v0.2: a
+15-point change in hit rate is a signal at 20 queries, a 5-point change is
+one query, and learning-to-rank still needs 200+ labelled queries. The
+definition term's 5-point gain is one query on each tier — but it is the
+query the benchmark was written around, it is the same query on both tiers,
+and the fix is stable across a 2× range of weights.
 
 ---
 
@@ -431,9 +654,11 @@ These items are experiments, not decisions. They should be tested empirically
 on the 20-query benchmark rather than assumed from prior work.
 
 1. **Optimal cosine relevance floor for nomic-embed-text on engineering text.**
-   0.55 is a guess. The actual distribution of cosine similarities for
-   relevant vs. irrelevant engineering nodes under nomic needs to be
-   measured empirically on real data.
+   *Settled for hit rate (v0.3):* 0.50–0.75 changes nothing on the live
+   corpus because the lexical channel admits candidates regardless of the
+   floor and the pack is budget-bound. Lowering it to 0.50 raises candidate
+   hit rate from 90% to 95% at the cost of a worse efficiency ratio (more
+   projects in the baseline). 0.65 stays for the local tier.
 
 2. **Whether session context improves intent inference enough to justify
    the implementation cost.** The hypothesis (recently accessed node types
@@ -441,10 +666,12 @@ on the 20-query benchmark rather than assumed from prior work.
    workflows specifically.
 
 3. **Whether one-hop graph expansion helps or hurts on the local tier.**
-   Multi-hop is disabled. Whether even one-hop expansion improves local
-   tier accuracy or introduces distraction is unclear from the literature
-   and should be ablated explicitly (v1 with and without one-hop on
-   local tier queries).
+   *Settled for this corpus (v0.3):* neither. The ablation ladder's v0
+   rung (expansion off) and the full configuration score identically on
+   every query, because the live graph has only `part_of` edges and those
+   run chunk → file → repository, so expansion can only ever add a
+   repository node. The question reopens once `caused_by`, `supersedes`
+   and `references` edges exist between real nodes; the harness is ready.
 
 4. **Optimal λ values per node type.** The values in Section 4 are
    principled estimates. Real engineering workflows may have very different
