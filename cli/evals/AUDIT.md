@@ -93,8 +93,10 @@ ECP5 per ADR-0006, where the multiply does map to `MULT18X18D`.
    `scripts/synth-check.sh` (e6), `scripts/mutate-count.sh` (e7).
 
 2. **Four gate kinds are unimplemented.** `cli/src/eval/check.js` handles
-   `non_empty`, `min_words`, `max_words`, `must_match`, `must_not_match` and
-   `every_paragraph_matches`. `shell_passes` (13 uses), `files_untouched` (14),
+   twelve kinds — `non_empty`, `min_words`, `max_words`, `must_match`,
+   `must_not_match`, `every_paragraph_matches`, `json_parses`,
+   `quotes_grounded`, `min_claims`, `claims_not_copied`, `claims_cited` and
+   `no_placeholder`. `shell_passes` (13 uses), `files_untouched` (14),
    `files_changed` (9) and `shell_fails` (3) are not implemented — 39 uses
    across the set.
 
@@ -112,6 +114,16 @@ ECP5 per ADR-0006, where the multiply does map to `MULT18X18D`.
    untracked trees (`hardware/`, `testing/blind_eval/contact_plates/`). With
    `files_untouched` and `files_changed` measured by diff, pre-existing dirt
    makes the result depend on when the eval was run.
+
+6. **No `code-feature` rubric exists, so the set has never been loadable.**
+   All eight evals declare `use_case: code-feature`. `cli/rubrics/` holds only
+   `concept-note.md` and `research-brief.md`, and `loadRubric` throws `no rubric
+   for use_case "code-feature"` before `parseTask` is ever reached. Every eval
+   fails to load, and did so on the day it was written. This was found on
+   2026-12-10 while implementing the `base:` field, and it reframes findings 1
+   through 5: the set was authored and never run once, which is why four
+   premises could rot unnoticed. Writing that rubric is a judgment about what a
+   good code answer is, not plumbing.
 
 ## What this means for the set
 
