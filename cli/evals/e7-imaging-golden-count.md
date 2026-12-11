@@ -3,6 +3,7 @@ id: e7-imaging-golden-count
 use_case: code-feature
 workspace: ~/vscode/imaging-system
 branch: eval/e7-imaging-golden-count
+base: 46c9302
 difficulty: medium
 ---
 

@@ -3,6 +3,7 @@ id: e2-pe-wrap
 use_case: code-feature
 workspace: ~/vscode/systolic-array
 branch: eval/e2-pe-wrap
+base: f05d645
 difficulty: easy
 ---
 
