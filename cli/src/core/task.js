@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { knownChecks } from '../eval/check.js';
 import { loadRubric } from '../eval/rubric.js';
 import { agentPath, parseFrontmatter } from './vault.js';
@@ -62,6 +63,19 @@ export function parseGates(text) {
   return gates;
 }
 
+function expandHome(p) {
+  return p === '~' ? homedir() : p.startsWith('~/') ? homedir() + p.slice(1) : p;
+}
+
+// The frontmatter value for `key` exactly as written, unparsed.
+function rawField(text, key) {
+  const fm = /^---\n([\s\S]*?)\n---/.exec(text);
+  if (!fm) return null;
+  const m = new RegExp(`^${key}:[ \\t]*(.*?)[ \\t]*$`, 'm').exec(fm[1]);
+  const v = m?.[1].replace(/^["']|["']$/g, '');
+  return v ? v : null;
+}
+
 /**
  * @param {string} text the task file
  * @param {string} source its path, for error messages
@@ -114,7 +128,20 @@ export function parseTask(text, source, rubric = null) {
     .map((line) => /^\s*-\s+(.*)$/.exec(line)?.[1]?.trim())
     .filter(Boolean);
 
+  // parseFrontmatter turns an all-digit value into a Number, which would eat the
+  // leading zeros of a short SHA like 0123456. base is an identifier, so it is
+  // read from the raw text.
+  const workspace = typeof fields.workspace === 'string' ? expandHome(fields.workspace) : null;
+  const base = rawField(text, 'base');
+  if (workspace && !base) {
+    process.stderr.write(`${source}: no base pinned — premise cannot be verified\n`);
+  }
+
   return {
+    workspace,
+    branch: fields.branch != null ? String(fields.branch) : null,
+    base,
+    difficulty: fields.difficulty != null ? String(fields.difficulty) : null,
     fetchUrls,
     searchQueries,
     id: fields.id ?? source.replace(/\.md$/, ''),
