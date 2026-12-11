@@ -74,8 +74,27 @@ four missing checks and no more.
 | `files_untouched <prefix>` | `git diff` must not touch these paths (the oracle) |
 | `files_changed <prefix>` | the diff must touch these, so a no-op cannot pass |
 
-Plus two frontmatter fields the task parser ignores today: `workspace` (the
-repo a task is bound to) and `branch` (the scratch branch it works on).
+The task parser now reads the frontmatter fields `workspace` (the repo a task
+is bound to, `~/` expanded), `branch` (the scratch branch it works on),
+`difficulty`, and `base`.
+
+### `base:` — the commit the premise was audited at
+
+`base` is a commit SHA, short or full, such as `base: f05d645`. A query's
+premise ("the PE has no wrap test", "the array does not exist yet") is only
+true at a particular commit, and the repos move: four of the eight queries were
+dead by the time they were audited (see `AUDIT.md`).
+
+Preflight (`checkPremise` in `src/eval/premise.js`) resolves `base` and `HEAD`
+with `git rev-parse` and requires them to be the same commit. It reports the
+paths that are already modified or untracked so the run can subtract them as a
+baseline, and it changes nothing in the workspace: no fetch, no checkout, no
+stash. `touchedPaths` (`src/eval/touched.js`) measures against the same `base`,
+so the file gates and the premise check agree on what "since the start" means.
+
+An eval with a `workspace` and no `base` still loads, but warns on stderr that
+no base is pinned, and its premise cannot be verified. e1, e3, e4 and e6 are in
+that state; they are the dead ones.
 
 ## Scoring
 
