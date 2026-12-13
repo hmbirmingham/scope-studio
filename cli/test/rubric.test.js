@@ -88,3 +88,30 @@ test('the shipped concept-note rubric loads and its gates are all known checks',
   assert.ok(task.gates.length >= 5);
   assert.ok(rubric.lines.length >= 5);
 });
+
+
+test('every regex gate shipped in the repo compiles', async () => {
+  // Eight gates across five evals shipped with a leading (?i) or (?s), which
+  // JavaScript has no syntax for: new RegExp('(?i)x') throws "Invalid group",
+  // runGates catches it, and the gate is permanently red rather than loudly
+  // broken. toRegExp translates the prefix; this proves every shipped pattern
+  // survives it.
+  const { readdir, readFile } = await import('node:fs/promises');
+  const { parseGates } = await import('../src/core/task.js');
+  const { toRegExp } = await import('../src/eval/check.js');
+  const broken = [];
+  for (const dir of ['rubrics', 'evals']) {
+    for (const name of (await readdir(new URL(`../${dir}`, import.meta.url))).filter((f) => f.endsWith('.md'))) {
+      const text = await readFile(new URL(`../${dir}/${name}`, import.meta.url), 'utf8');
+      for (const gate of parseGates(text)) {
+        if (!/^must_(not_)?match$/.test(gate.check)) continue;
+        try {
+          toRegExp(String(gate.arg), 'm');
+        } catch (err) {
+          broken.push(`${name}:${gate.id} — ${err.message}`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(broken, [], `gates whose pattern does not compile:\n${broken.join('\n')}`);
+});

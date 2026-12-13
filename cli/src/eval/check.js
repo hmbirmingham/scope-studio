@@ -19,6 +19,19 @@ function paragraphs(text) {
     .filter(Boolean);
 }
 
+// Gate patterns are written by hand in markdown, where `(?i)` and `(?s)` read as
+// the obvious way to ask for case-insensitive or dot-matches-newline. JavaScript
+// has no inline-flag syntax: `new RegExp('(?i)x')` throws "Invalid group", and
+// because runGates catches, the gate goes permanently red instead of loudly
+// broken. Eight gates across five evals shipped that way. Translate the prefix
+// into real flags rather than making every author remember the difference.
+function toRegExp(pattern, flags) {
+  const m = /^\(\?([ims]+)\)/.exec(String(pattern));
+  if (!m) return new RegExp(String(pattern), flags);
+  const merged = [...new Set([...flags, ...m[1]])].join('');
+  return new RegExp(String(pattern).slice(m[0].length), merged);
+}
+
 const CHECKS = {
   non_empty: (out) => ({
     ok: out.trim().length > 0,
@@ -36,12 +49,12 @@ const CHECKS = {
   },
 
   must_match: (out, pattern) => {
-    const re = new RegExp(pattern, 'm');
+    const re = toRegExp(pattern, 'm');
     return { ok: re.test(out), detail: re.test(out) ? `matched ${pattern}` : `no match for ${pattern}` };
   },
 
   must_not_match: (out, pattern) => {
-    const re = new RegExp(pattern, 'gim');
+    const re = toRegExp(pattern, 'gim');
     const hits = [...out.matchAll(re)].map((m) => m[0]);
     return {
       ok: hits.length === 0,
@@ -52,7 +65,7 @@ const CHECKS = {
   // The gate that makes a research brief trustworthy: no paragraph of claims
   // without something to attribute them to.
   every_paragraph_matches: (out, pattern) => {
-    const re = new RegExp(pattern, 'm');
+    const re = toRegExp(pattern, 'm');
     // Headings are excluded from the numbering as well as from the verdict, so
     // "paragraph 2" means the second paragraph a reader would count.
     const failing = paragraphs(out)
@@ -159,6 +172,8 @@ export function knownChecks() {
  *   grounding checks. Checks that do not need it ignore it.
  * @returns {{passed: boolean, results: Array<{id: string, check: string, ok: boolean, detail: string}>}}
  */
+export { toRegExp };
+
 export function runGates(gates, output, ctx = {}) {
   const results = gates.map((gate) => {
     const fn = CHECKS[gate.check];
