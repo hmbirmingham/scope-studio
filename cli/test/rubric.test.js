@@ -116,10 +116,10 @@ test('the code-feature rubric loads and its gates tell a real answer from a bad 
     '### What I did not check',
     'Whether the toolchain versions the README names are the ones installed.',
   ].join('\n');
-  assert.equal(runGates(gates, good, {}).passed, true);
+  assert.equal((await runGates(gates, good, {})).passed, true);
 
   const bad = 'Here is the change. I updated the readme and everything passes now. TODO: verify.';
-  const failed = runGates(gates, bad, {}).results.filter((r) => !r.ok).map((r) => r.id);
+  const failed = (await runGates(gates, bad, {})).results.filter((r) => !r.ok).map((r) => r.id);
   assert.deepEqual(failed.sort(), [
     'names-a-file',
     'no-filler',

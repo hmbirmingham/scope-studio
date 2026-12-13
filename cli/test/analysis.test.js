@@ -63,19 +63,19 @@ test('a claim with no quote is reported as uncited', () => {
   assert.equal(uncitedClaims(analysis).length, 1);
 });
 
-test('the grounding gate fails the hallucinated output and passes the sourced one', () => {
+test('the grounding gate fails the hallucinated output and passes the sourced one', async () => {
   const gates = [{ id: 'grounded', check: 'quotes_grounded' }, { id: 'cited', check: 'claims_cited' }];
-  assert.equal(runGates(gates, good, { sources }).passed, true);
+  assert.equal((await runGates(gates, good, { sources })).passed, true);
 
-  const bad = runGates(gates, hallucinated, { sources });
+  const bad = await runGates(gates, hallucinated, { sources });
   assert.equal(bad.passed, false);
   assert.match(bad.results[0].detail, /1 of 1 quotes are not in the source/);
 });
 
-test('the grounding gate fails closed with no sources and with no quotes', () => {
+test('the grounding gate fails closed with no sources and with no quotes', async () => {
   const gates = [{ id: 'grounded', check: 'quotes_grounded' }];
-  assert.match(runGates(gates, good, {}).results[0].detail, /no source material/);
-  assert.match(runGates(gates, '### A\nclaim\n', { sources }).results[0].detail, /no quotes cited at all/);
+  assert.match((await runGates(gates, good, {})).results[0].detail, /no source material/);
+  assert.match((await runGates(gates, '### A\nclaim\n', { sources })).results[0].detail, /no quotes cited at all/);
 });
 
 test('correction notes name the specific claim to repair, not the whole answer', () => {
@@ -114,7 +114,7 @@ test('a quote the model wrapped in quotation marks still grounds', () => {
   assert.equal(groundQuotes(parseAnalysis(wrapped), sources).ungrounded.length, 0);
 });
 
-test('a claim copied from the source is caught, which grounding alone cannot do', () => {
+test('a claim copied from the source is caught, which grounding alone cannot do', async () => {
   // The second live run passed every gate by pairing two source lines.
   const gamed = `### Random Forests
 Bagging (bootstrapped aggregating): build many trees on different bootstrap samples, then average
@@ -125,7 +125,7 @@ Bagging (bootstrapped aggregating): build many trees on different bootstrap samp
     { id: 'grounded', check: 'quotes_grounded' },
     { id: 'not-copied', check: 'claims_not_copied' },
   ];
-  const result = runGates(gates, gamed, { sources: sourcesWithBoth });
+  const result = await runGates(gates, gamed, { sources: sourcesWithBoth });
   assert.equal(result.results[0].ok, true, 'the quote really is in the source');
   assert.equal(result.results[1].ok, false, 'but the claim is a copy, so it fails');
   assert.match(result.results[1].detail, /copied from the source rather than explained/);
@@ -178,14 +178,14 @@ test('normalising spacing does not excuse a genuine misquote', () => {
   assert.equal(groundQuotes(parseAnalysis(out), page).ungrounded.length, 1);
 });
 
-test('min_claims catches a brief that passed by saying almost nothing', () => {
+test('min_claims catches a brief that passed by saying almost nothing', async () => {
   // A live brief passed every other gate with two claims: the cheapest way to
   // satisfy "every claim must be grounded" is to make very few claims.
   const thin = `### One finding
 A single point, properly sourced and long enough to clear any word minimum easily.
 > Bootstrap samples use ~63% of rows per tree, leaving ~37% untouched
 `;
-  const { passed, results } = runGates([{ id: 'enough', check: 'min_claims', arg: 4 }], thin, { sources });
+  const { passed, results } = await runGates([{ id: 'enough', check: 'min_claims', arg: 4 }], thin, { sources });
   assert.equal(passed, false);
   assert.match(results[0].detail, /1 claims, minimum 4/);
 });

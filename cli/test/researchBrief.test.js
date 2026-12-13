@@ -39,7 +39,7 @@ test('a brief without its limits section fails the gate', async () => {
 Teams measure how many relevant documents appear in the top k.
 > Recall@k and nDCG are the standard offline measures.
 `;
-  const { results } = runGates(task.gates, withoutLimits, { sources });
+  const { results } = await runGates(task.gates, withoutLimits, { sources });
   const limits = results.find((r) => r.id === 'states-limits');
   assert.equal(limits.ok, false);
 });
@@ -67,6 +67,6 @@ The sources do not say which threshold of k teams actually use in production, no
 the two measures ever disagree enough to change a decision.
 > Recall@k and nDCG are the standard offline measures.
 `;
-  const { passed, results } = runGates(task.gates, brief, { sources });
+  const { passed, results } = await runGates(task.gates, brief, { sources });
   assert.equal(passed, true, JSON.stringify(results.filter((r) => !r.ok), null, 2));
 });
