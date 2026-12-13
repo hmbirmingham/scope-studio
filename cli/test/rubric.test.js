@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseRubric, parseRubricLines, loadRubric } from '../src/eval/rubric.js';
 import { parseTask } from '../src/core/task.js';
+import { runGates } from '../src/eval/check.js';
 
 const rubricText = `---
 use_case: concept-note
@@ -89,6 +90,45 @@ test('the shipped concept-note rubric loads and its gates are all known checks',
   assert.ok(rubric.lines.length >= 5);
 });
 
+
+test('the code-feature rubric loads and its gates tell a real answer from a bad one', async () => {
+  const rubric = await loadRubric('code-feature');
+  assert.equal(rubric.useCase, 'code-feature');
+  assert.equal(rubric.important, false, 'importance is a property of the task, not of every code task');
+  assert.equal(rubric.lines.length, 6);
+
+  const task = parseTask(
+    '---\nid: probe\nuse_case: code-feature\n---\n\n## Task\nDo a thing.\n\n## Gates\n- own: min_words 5\n',
+    'probe.md',
+    rubric
+  );
+  const gates = task.gates.filter((g) => g.id !== 'own');
+  assert.equal(gates.length, 6);
+
+  const good = [
+    '### What I changed',
+    'Rewrote `README.md` so the table lists every folder that exists.',
+    '',
+    '### How I know it works',
+    'Ran `grep -c Complete README.md`; it printed 4, matching the folders on disk.',
+    'I did not run a build: this repo has none for documentation.',
+    '',
+    '### What I did not check',
+    'Whether the toolchain versions the README names are the ones installed.',
+  ].join('\n');
+  assert.equal(runGates(gates, good, {}).passed, true);
+
+  const bad = 'Here is the change. I updated the readme and everything passes now. TODO: verify.';
+  const failed = runGates(gates, bad, {}).results.filter((r) => !r.ok).map((r) => r.id);
+  assert.deepEqual(failed.sort(), [
+    'names-a-file',
+    'no-filler',
+    'no-preamble',
+    'states-limits',
+    'states-verification',
+    'substantial',
+  ]);
+});
 
 test('every regex gate shipped in the repo compiles', async () => {
   // Eight gates across five evals shipped with a leading (?i) or (?s), which
