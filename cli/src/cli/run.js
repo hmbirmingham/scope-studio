@@ -7,6 +7,7 @@ import { select } from '../core/select.js';
 import { cloudAllowance, decideRoute, describeRoute, questionDifficulty } from '../core/router.js';
 import { writeRun } from '../core/ledger.js';
 import { loadTask } from '../core/task.js';
+import { checkPremise } from '../eval/premise.js';
 import { agentPath, ensureAgentDirs } from '../core/vault.js';
 import { readFile } from 'node:fs/promises';
 
@@ -125,6 +126,24 @@ async function fetchSources(config, task) {
 
 export default async function runCommand(config, taskRef, { verbose = false } = {}) {
   const task = await loadTask(config, taskRef);
+
+  // A task bound to a workspace states its premise at a commit. If the repo has
+  // moved, nothing generated here would measure what the task meant to, so stop
+  // before spending a single generation. checkPremise only reads.
+  let gateCtx = {};
+  if (task.workspace) {
+    const premise = await checkPremise({ workspace: task.workspace, base: task.base, branch: task.branch });
+    if (!premise.ok) throw new Error(`premise check failed for ${task.id}: ${premise.reason}`);
+    console.error(`  premise: ${premise.reason}`);
+    // What was already dirty is the user's, not the agent's, and is subtracted
+    // from the file gates. With no pinned base the diff is measured from the
+    // HEAD this run started at.
+    gateCtx = {
+      workspace: task.workspace,
+      base: task.base ?? premise.head,
+      baseline: [...premise.dirty, ...premise.untracked],
+    };
+  }
   await ensureAgentDirs(config);
   const fromVault = task.sources.length ? await readSources(config, task) : [];
   let pages = [];
@@ -238,7 +257,7 @@ export default async function runCommand(config, taskRef, { verbose = false } = 
 
     process.stderr.write(`  attempt ${n}/${task.attempts} on ${config.ollama.model}… `);
     const result = await generate(config, { system: systemPrompt(task), prompt });
-    const { passed, results } = runGates(task.gates, result.output, { sources });
+    const { passed, results } = await runGates(task.gates, result.output, { sources, ...gateCtx });
     process.stderr.write(`${passed ? 'passed' : 'failed'} (${result.ms} ms)\n`);
 
     // The in-work analysis: the answer decomposed into claims and the citations
@@ -251,8 +270,13 @@ export default async function runCommand(config, taskRef, { verbose = false } = 
     const attempt = { n, ...result, passed, results, analysis, grounding, claimCount };
     attempts.push(attempt);
     if (best === null || score(attempt) > score(best)) best = attempt;
+    // An env error is never hidden behind -v: it says the machine, not the
+    // model, is why a gate is red, and the run cannot be read without it.
+    for (const r of results) {
+      if (r.status === 'error') console.error(`      ⚠ env  ${r.id}: ${r.detail}`);
+      else if (verbose) console.error(`      ${r.ok ? '✅' : '❌'} ${r.id}: ${r.detail}`);
+    }
     if (verbose) {
-      for (const r of results) console.error(`      ${r.ok ? '✅' : '❌'} ${r.id}: ${r.detail}`);
       if (grounding) {
         console.error(
           `      · ${claimCount} claims, ${grounding.grounded.length} grounded quotes, ${grounding.ungrounded.length} ungrounded`
