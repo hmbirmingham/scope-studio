@@ -62,17 +62,34 @@ latency assertion is what makes the test about a *systolic array* rather than
 about multiplication — and I would not have thought to add it if I had not
 written down the cheat first.
 
-## Checks this set needs and `scope` does not have
-
-Writing the queries before the gates was the right order: the set names exactly
-four missing checks and no more.
+## The four checks, as implemented
 
 | check | what it does |
 | --- | --- |
-| `shell_passes <cmd>` | run an allowlisted command in the bound workspace, require exit 0 |
-| `shell_fails <cmd>` | require a non-zero exit — needed for mutation checks and E8 |
-| `files_untouched <prefix>` | `git diff` must not touch these paths (the oracle) |
-| `files_changed <prefix>` | the diff must touch these, so a no-op cannot pass |
+| `shell_passes <argv>` | run the command in the bound workspace, require exit 0 |
+| `shell_fails <argv>` | require a non-zero exit — needed for mutation checks and E8 |
+| `files_untouched <path…>` | passes when NO touched path matches ANY listed path |
+| `files_changed <path…>` | passes when EVERY listed path matches at least one touched path |
+
+**A gate command is an argv, not a shell line.** The argument is split on
+whitespace and the first word is the executable. There is no quoting, no `&&`,
+no pipe, no redirect, no `$VAR`. A gate that needs a space inside one argument,
+or any shell syntax, has to become a script in the target repo and the gate
+calls the script.
+
+Paths match on a segment boundary (`golden` matches `golden/x.py`, never
+`golden2/x.py`). "Touched" is everything differing from `base`, including
+untracked files, minus what was already dirty when the run started.
+
+Every gate result is `pass`, `fail` or `error`. `error` means the gate could not
+be evaluated: the script does not exist, the simulator is not installed, no
+workspace is bound. It is never a pass, so `shell_fails` cannot be satisfied by a
+mutation script that was never written. `scope run` prints errors as `⚠ env`.
+
+File gates run before shell gates whatever order the eval file lists them in,
+so a run that edited the build files shows up there before its build executes.
+Results are still reported in declared order. See
+`docs/adr/0001-gate-commands-run-without-the-approval-prompt.md`.
 
 The task parser now reads the frontmatter fields `workspace` (the repo a task
 is bound to, `~/` expanded), `branch` (the scratch branch it works on),
