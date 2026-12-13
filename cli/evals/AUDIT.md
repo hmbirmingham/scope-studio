@@ -125,6 +125,17 @@ ECP5 per ADR-0006, where the multiply does map to `MULT18X18D`.
    premises could rot unnoticed. Writing that rubric is a judgment about what a
    good code answer is, not plumbing.
 
+7. **Eight gate patterns had never run.** Five evals write `(?i)` or `(?s)` at
+   the head of a `must_match` / `must_not_match` pattern. JavaScript has no
+   inline-flag syntax: `new RegExp('(?i)x')` throws `Invalid group`, `runGates`
+   catches the throw and records an ordinary failure, so each of those gates was
+   permanently red and indistinguishable from a genuine miss. Affected: e1
+   (×3), e3 (×2), e5, e6, e7. Found and fixed on 2026-12-13 — `toRegExp` now
+   lifts the prefix into real flags, and a test asserts every pattern shipped in
+   `rubrics/` and `evals/` compiles. Note the consequence for findings 1-5: e5
+   and e7 are listed above as premise-intact, and each still carried a gate that
+   could never pass.
+
 ## What this means for the set
 
 The set cannot produce a measurement today, and half of it would produce a
