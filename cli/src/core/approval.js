@@ -77,7 +77,7 @@ export function withinWorkspace(workspace, path) {
  * Classify one proposed action.
  *
  * @param {object} action
- * @param {string} action.kind  read_command | read_file | write_file | shell | screen | network
+ * @param {string} action.kind  read_command | read_file | write_file | shell | gate_command | screen | network
  * @param {string} [action.command] the executable, for commands
  * @param {string[]} [action.args]
  * @param {string} [action.path] the target, for file actions
@@ -130,6 +130,19 @@ export function classify(action, ctx = {}) {
     // a project-declared script is still a script.
     case 'shell':
       return { decision: ASK, reason: `runs ${action.command} ${(action.args ?? []).join(' ')}`.trim() };
+
+    // An eval gate's command. Its provenance is a line the eval author
+    // committed to a markdown file, not text the model produced, which is the
+    // only thing that separates it from `shell`. It is auto only when a
+    // workspace is bound, because the runner pins cwd to one. This is a kind,
+    // not a flag: nothing turns a model-proposed `shell` into this. See
+    // docs/adr/0001-gate-commands-run-without-the-approval-prompt.md.
+    case 'gate_command':
+      if (!workspace) return { decision: ASK, reason: 'no workspace is bound, so a gate command has nowhere to be contained' };
+      return {
+        decision: AUTO,
+        reason: `gate command from the eval file: ${action.command} ${(action.args ?? []).join(' ')}`.trim(),
+      };
 
     // No undo exists for either of these, which is the whole reason this file
     // is shaped the way it is.

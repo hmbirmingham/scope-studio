@@ -26,13 +26,16 @@ const run = promisify(execFile);
  * @param {boolean} [spec.readOnly] the CALLER's claim that this only observes.
  *   It is a hint, not a grant: `classify` decides, and a command that is not on
  *   the read-only allowlist still asks however it was labelled.
+ * @param {boolean} [spec.gate] this argv came from an eval file, not from the
+ *   model. Selects the `gate_command` kind, and the argv is printed to stderr
+ *   before it runs so the trace shows what executed.
  * @param {object} ctx
  * @param {string} ctx.workspace
  * @param {{spend: function}} [ctx.budget]
  */
 export async function runCommand(spec, ctx) {
   const action = {
-    kind: spec.readOnly ? 'read_command' : 'shell',
+    kind: spec.gate ? 'gate_command' : spec.readOnly ? 'read_command' : 'shell',
     command: spec.command,
     args: spec.args ?? [],
   };
@@ -50,6 +53,10 @@ export async function runCommand(spec, ctx) {
       flags: verdict.flags,
     });
     if (!approved) throw new Refused(`you declined: ${spec.command} ${(spec.args ?? []).join(' ')}`.trim());
+  }
+
+  if (spec.gate) {
+    process.stderr.write(`  gate: ${JSON.stringify([spec.command, ...(spec.args ?? [])])} in ${resolve(ctx.workspace)}\n`);
   }
 
   const started = Date.now();
