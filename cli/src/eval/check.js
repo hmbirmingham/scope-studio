@@ -3,6 +3,8 @@
 // to enforce is that every step has a check before it has a model — a step
 // nobody can check is a question for the user, not a step.
 
+import { runCommand } from '../runners/shell.js';
+import { matchesPath, touchedPaths } from './touched.js';
 import { claimsOf, copiedClaims, groundQuotes, parseAnalysis, uncitedClaims } from './analysis.js';
 
 const WORDS = /[A-Za-z0-9'’-]+/g;
@@ -17,6 +19,19 @@ function paragraphs(text) {
     .split(/\n\s*\n/)
     .map((p) => p.trim())
     .filter(Boolean);
+}
+
+// Gate patterns are written by hand in markdown, where `(?i)` and `(?s)` read as
+// the obvious way to ask for case-insensitive or dot-matches-newline. JavaScript
+// has no inline-flag syntax: `new RegExp('(?i)x')` throws "Invalid group", and
+// because runGates catches, the gate goes permanently red instead of loudly
+// broken. Eight gates across five evals shipped that way. Translate the prefix
+// into real flags rather than making every author remember the difference.
+function toRegExp(pattern, flags) {
+  const m = /^\(\?([ims]+)\)/.exec(String(pattern));
+  if (!m) return new RegExp(String(pattern), flags);
+  const merged = [...new Set([...flags, ...m[1]])].join('');
+  return new RegExp(String(pattern).slice(m[0].length), merged);
 }
 
 const CHECKS = {
@@ -36,12 +51,12 @@ const CHECKS = {
   },
 
   must_match: (out, pattern) => {
-    const re = new RegExp(pattern, 'm');
+    const re = toRegExp(pattern, 'm');
     return { ok: re.test(out), detail: re.test(out) ? `matched ${pattern}` : `no match for ${pattern}` };
   },
 
   must_not_match: (out, pattern) => {
-    const re = new RegExp(pattern, 'gim');
+    const re = toRegExp(pattern, 'gim');
     const hits = [...out.matchAll(re)].map((m) => m[0]);
     return {
       ok: hits.length === 0,
@@ -52,7 +67,7 @@ const CHECKS = {
   // The gate that makes a research brief trustworthy: no paragraph of claims
   // without something to attribute them to.
   every_paragraph_matches: (out, pattern) => {
-    const re = new RegExp(pattern, 'm');
+    const re = toRegExp(pattern, 'm');
     // Headings are excluded from the numbering as well as from the verdict, so
     // "paragraph 2" means the second paragraph a reader would count.
     const failing = paragraphs(out)
@@ -147,6 +162,99 @@ const CHECKS = {
   },
 };
 
+// ---- gates that look at the workspace rather than the model's text ----------
+//
+// A result has three states. `error` means the gate could not be evaluated:
+// the script does not exist, the simulator is not installed, there is no
+// workspace. It is not a fail, because a fail is evidence about the agent's
+// work and an error is evidence about the machine. It is not a pass either, and
+// that matters most for `shell_fails`, which is satisfied by a non-zero exit:
+// a mutation script that does not exist exits nowhere, and counting that as
+// "the mutation was caught" is a false green.
+
+const argv = (arg) => String(arg ?? '').split(/\s+/).filter(Boolean);
+const paths = argv;
+
+function lastLine(text) {
+  const lines = String(text ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+  return lines.at(-1) ?? '';
+}
+
+// Never throws: a command that could not be run is an `error` result, whatever
+// the reason (ENOENT, a declined or refused approval, a timeout).
+async function execGate(arg, ctx) {
+  const [command, ...args] = argv(arg);
+  if (!command) return { error: 'no command given' };
+  if (!ctx?.workspace) return { error: 'no workspace is bound, so there is nowhere to run the command' };
+  try {
+    return { run: await runCommand({ command, args, gate: true }, { workspace: ctx.workspace }) };
+  } catch (err) {
+    return { error: err.message };
+  }
+}
+
+function describeRun(run) {
+  const line = lastLine(run.stdout) || lastLine(run.stderr);
+  return `exit ${run.code}${line ? `: ${line}` : ''}`;
+}
+
+const envError = (reason) => ({ status: 'error', detail: `environment, not the work: ${reason}` });
+
+async function touchedFor(ctx) {
+  if (!ctx?.workspace) return { error: 'no workspace is bound' };
+  if (!ctx.base) return { error: 'no base commit to measure the diff against' };
+  try {
+    return { paths: (await touchedPaths(ctx.workspace, ctx.base, { baseline: ctx.baseline })).paths };
+  } catch (err) {
+    return { error: `could not read the diff: ${err.stderr?.trim() || err.message}` };
+  }
+}
+
+const SHELL_AND_FILE = {
+  shell_passes: async (_out, arg, ctx) => {
+    const { run, error } = await execGate(arg, ctx);
+    if (error) return envError(error);
+    return { status: run.code === 0 ? 'pass' : 'fail', detail: describeRun(run) };
+  },
+
+  // Passes on a non-zero exit and ONLY on one. `error` stays `error`.
+  shell_fails: async (_out, arg, ctx) => {
+    const { run, error } = await execGate(arg, ctx);
+    if (error) return envError(error);
+    return run.code !== 0
+      ? { status: 'pass', detail: `${describeRun(run)} (non-zero, as required)` }
+      : { status: 'fail', detail: `${describeRun(run)} (expected a non-zero exit)` };
+  },
+
+  files_untouched: async (_out, arg, ctx) => {
+    const wanted = paths(arg);
+    if (!wanted.length) return envError('no paths given');
+    const { paths: touched, error } = await touchedFor(ctx);
+    if (error) return envError(error);
+    const hit = touched.filter((f) => wanted.some((w) => matchesPath(f, w)));
+    return hit.length
+      ? { status: 'fail', detail: `touched ${hit.slice(0, 5).join(', ')}${hit.length > 5 ? ` and ${hit.length - 5} more` : ''}` }
+      : { status: 'pass', detail: `none of ${wanted.join(', ')} touched` };
+  },
+
+  // EVERY listed path, so touching `tests/` cannot satisfy `golden/model.py`.
+  files_changed: async (_out, arg, ctx) => {
+    const wanted = paths(arg);
+    if (!wanted.length) return envError('no paths given');
+    const { paths: touched, error } = await touchedFor(ctx);
+    if (error) return envError(error);
+    const missing = wanted.filter((w) => !touched.some((f) => matchesPath(f, w)));
+    return missing.length
+      ? { status: 'fail', detail: `not changed: ${missing.join(', ')}` }
+      : { status: 'pass', detail: `changed ${wanted.join(', ')}` };
+  },
+};
+
+const isFile = (check) => check.startsWith('files_');
+const isShell = (check) => check.startsWith('shell_');
+
+Object.assign(CHECKS, SHELL_AND_FILE);
+
 export function knownChecks() {
   return Object.keys(CHECKS);
 }
@@ -157,26 +265,47 @@ export function knownChecks() {
  * @param {string} output
  * @param {{sources?: string}} ctx the material the step worked from, for the
  *   grounding checks. Checks that do not need it ignore it.
- * @returns {{passed: boolean, results: Array<{id: string, check: string, ok: boolean, detail: string}>}}
+ * @returns {Promise<{passed: boolean, results: Array<{id: string, check: string, ok: boolean, status: 'pass'|'fail'|'error', detail: string}>}>}
  */
-export function runGates(gates, output, ctx = {}) {
-  const results = gates.map((gate) => {
+export { toRegExp };
+
+export async function runGates(gates, output, ctx = {}) {
+  // Execution order is not declared order. File gates run first and shell gates
+  // last, so that if a run edited the build files, the file gates say so before
+  // that build is executed (ADR-0001). Results go back into declared order.
+  const rank = (g) => (isFile(g.check) ? 0 : isShell(g.check) ? 2 : 1);
+  const order = gates.map((g, i) => i).sort((a, b) => rank(gates[a]) - rank(gates[b]) || a - b);
+
+  const results = new Array(gates.length);
+  for (const i of order) {
+    const gate = gates[i];
+    const base = { id: gate.id, check: gate.check };
     const fn = CHECKS[gate.check];
-    if (!fn) return { id: gate.id, check: gate.check, ok: false, detail: `unknown check "${gate.check}"` };
-    try {
-      const { ok, detail } = fn(output, gate.arg, ctx);
-      return { id: gate.id, check: gate.check, ok, detail };
-    } catch (err) {
-      return { id: gate.id, check: gate.check, ok: false, detail: `check threw: ${err.message}` };
+    if (!fn) {
+      results[i] = { ...base, ok: false, status: 'fail', detail: `unknown check "${gate.check}"` };
+      continue;
     }
-  });
+    try {
+      const r = await fn(output, gate.arg, ctx);
+      const status = r.status ?? (r.ok ? 'pass' : 'fail');
+      results[i] = { ...base, ok: status === 'pass', status, detail: r.detail };
+    } catch (err) {
+      results[i] = { ...base, ok: false, status: 'fail', detail: `check threw: ${err.message}` };
+    }
+  }
   return { passed: results.every((r) => r.ok), results };
 }
 
 /** The violated lines, as the constraint the next attempt is given. */
 export function failureConstraint(results) {
+  // `error` results are left out on purpose. A correction prompt is a list of
+  // things the next attempt should fix, and "could not run
+  // ./scripts/mutate.sh" is not one of them: the model cannot install a
+  // simulator, and told that a script is missing its most available move is to
+  // write the script — fabricating the very harness that was supposed to catch
+  // it. An environment failure is for the operator to read, not the model.
   return results
-    .filter((r) => !r.ok)
+    .filter((r) => !r.ok && r.status !== 'error')
     .map((r) => `- ${r.detail}`)
     .join('\n');
 }

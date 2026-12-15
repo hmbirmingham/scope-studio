@@ -3,6 +3,7 @@ id: e5-im2col-bench
 use_case: code-feature
 workspace: ~/vscode/systolic-array
 branch: eval/e5-im2col-bench
+base: f05d645
 difficulty: hard
 important: true
 ---
